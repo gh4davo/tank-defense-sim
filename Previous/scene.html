@@ -1,0 +1,1125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Three.js Tank and Drone with MK52-7.62</title>
+  <style>
+    body { margin: 0; }
+    canvas { display: block; }
+    #healthBar { position: absolute; top: 10px; left: 10px; }
+  </style>
+</head>
+<body>
+  <canvas id="healthBar"></canvas>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.167.1/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.167.1/examples/jsm/",
+        "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js",
+        "simplex-noise": "https://cdn.jsdelivr.net/npm/simplex-noise@3.0.1/dist/esm/simplex-noise.js"
+      }
+    }
+  </script>
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import * as CANNON from 'cannon-es';
+    import { SimplexNoise } from 'simplex-noise';
+
+    const logBuffer = [];
+    function logToFile(message) {
+      logBuffer.push(`${new Date().toLocaleString()}: ${message}`);
+      console.log(message);
+      if (logBuffer.length > 1000) logBuffer.shift();
+    }
+
+    function saveLogs() {
+      const blob = new Blob([logBuffer.join('\n')], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'game_logs.txt';
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    logToFile('Script initialized');
+    window.onerror = (msg, url, line) => logToFile(`Global error: ${msg} at ${url}:${line}`);
+
+    // Scene setup
+    function createScene() {
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x87CEEB);
+      return scene;
+    }
+
+    function createCamera() {
+      const camera = new THREE.PerspectiveCamera(110, window.innerWidth / window.innerHeight, 0.1, 3000);
+      camera.position.set(0, 50, 100);
+      camera.lookAt(0, 0, 0);
+      return camera;
+    }
+
+    function createRenderer() {
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = false;
+      document.body.appendChild(renderer.domElement);
+      logToFile('WebGL context: ' + (renderer.domElement.getContext('webgl') || renderer.domElement.getContext('webgl2')));
+      return renderer;
+    }
+
+    function createOrbitControls(camera, renderer) {
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.7;
+      controls.maxDistance = 100;
+      controls.enabled = false;
+      return controls;
+    }
+
+    function createLights(scene) {
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+      scene.add(ambientLight);
+
+      const directionalLight = new THREE.DirectionalLight(0xffffff, 1);
+      directionalLight.position.set(50, 100, 50);
+      scene.add(directionalLight);
+      return directionalLight;
+    }
+
+    function createSkybox(scene) {
+      const loader = new THREE.CubeTextureLoader();
+      const texture = loader.load([
+        'https://threejs.org/examples/textures/cube/Bridge2/posx.jpg',
+        'https://threejs.org/examples/textures/cube/Bridge2/negx.jpg',
+        'https://threejs.org/examples/textures/cube/Bridge2/posy.jpg',
+        'https://threejs.org/examples/textures/cube/Bridge2/negy.jpg',
+        'https://threejs.org/examples/textures/cube/Bridge2/posz.jpg',
+        'https://threejs.org/examples/textures/cube/Bridge2/negz.jpg'
+      ], undefined, undefined, () => {
+        logToFile('Skybox textures failed, using solid color');
+        scene.background = new THREE.Color(0x87CEEB);
+      });
+      scene.background = texture;
+      scene.backgroundIntensity = 1;
+      return texture;
+    }
+
+    function createTerrain(scene, world) {
+      const width = 400;
+      const height = 400;
+      const segments = 5;
+      const terrainGeometry = new THREE.PlaneGeometry(width, height, segments, segments);
+      const terrainMaterial = new THREE.MeshStandardMaterial({
+        color: 0x228B22,
+        roughness: 0.8,
+        map: new THREE.TextureLoader().load(
+          'https://threejs.org/examples/textures/terrain/grasslight-big.jpg',
+          undefined,
+          undefined,
+          () => logToFile('Terrain texture failed, using solid color')
+        ),
+        side: THREE.DoubleSide
+      });
+
+      const simplex = new SimplexNoise('seed123');
+      const vertices = terrainGeometry.attributes.position.array;
+      const heights = [];
+      for (let z = 0; z <= segments; z++) {
+        const row = [];
+        for (let x = 0; x <= segments; x++) {
+          const index = (z * (segments + 1) + x) * 3;
+          const noiseX = vertices[index] / width + 0.5;
+          const noiseZ = vertices[index + 1] / height + 0.5;
+          const y = simplex.noise2D(noiseX * 10, noiseZ * 10) * 1.2;
+          vertices[index + 2] = y;
+          row.push(y);
+        }
+        heights.push(row);
+      }
+      terrainGeometry.attributes.position.needsUpdate = true;
+      terrainGeometry.computeVertexNormals();
+
+      const terrain = new THREE.Mesh(terrainGeometry, terrainMaterial);
+      terrain.rotation.x = -Math.PI / 2;
+      scene.add(terrain);
+
+      const heightfieldShape = new CANNON.Heightfield(heights, {
+        elementSize: width / segments
+      });
+      const heightfieldBody = new CANNON.Body({
+        mass: 0,
+        shape: heightfieldShape,
+        material: new CANNON.Material('ground')
+      });
+      heightfieldBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+      heightfieldBody.position.set(-width / 2, 0, height / 2);
+      world.addBody(heightfieldBody);
+
+      const planeShape = new CANNON.Plane();
+      const planeBody = new CANNON.Body({
+        mass: 0,
+        shape: planeShape,
+        material: new CANNON.Material('ground')
+      });
+      planeBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+      planeBody.position.set(0, -5, 0);
+      world.addBody(planeBody);
+
+      return { terrain, heights, elementSize: width / segments };
+    }
+
+    function createBuildings(scene, world) {
+      const buildingMaterial = new THREE.MeshStandardMaterial({ color: 0x808080 });
+      const buildingShape = new CANNON.Box(new CANNON.Vec3(5, 10, 5));
+
+      const building1 = new THREE.Mesh(new THREE.BoxGeometry(10, 2, 10), buildingMaterial);
+      building1.position.set(-20, 0, -20);
+      scene.add(building1);
+
+      const building1Body = new CANNON.Body({
+        mass: 0,
+        shape: buildingShape,
+        position: new CANNON.Vec3(-20, 0, -20)
+      });
+      world.addBody(building1Body);
+
+      const building2 = new THREE.Mesh(new THREE.BoxGeometry(15, 3, 15), buildingMaterial);
+      building2.position.set(20, 0, 20);
+      scene.add(building2);
+
+      const building2Body = new CANNON.Body({
+        mass: 0,
+        shape: new CANNON.Box(new CANNON.Vec3(7.5, 1.5, 7.5)),
+        position: new CANNON.Vec3(20, 15, 20)
+      });
+      world.addBody(building2Body);
+    }
+
+    function createScenery(scene, world) {
+      const sceneryObjects = [];
+      const rockMaterial = new THREE.MeshStandardMaterial({ color: 0x666666, roughness: 0.8 });
+      const trunkMaterial = new THREE.MeshStandardMaterial({ color: 0x8B4513 });
+      const foliageMaterial = new THREE.MeshStandardMaterial({ color: 0x228B22 });
+
+      const numRocks = 15;
+      for (let i = 0; i < numRocks; i++) {
+        let x, z;
+        do {
+          x = (Math.random() - 0.5) * 360;
+          z = (Math.random() - 0.5) * 360;
+        } while (
+          (Math.sqrt((x + 20) ** 2 + (z + 20) ** 2) < 15) ||
+          (Math.sqrt((x - 20) ** 2 + (z - 20) ** 2) < 20) ||
+          (Math.sqrt(x ** 2 + (z / 2) ** 2) < 25)
+        );
+
+        const scale = 1 + Math.random() * 2;
+        const rockGeometry = new THREE.IcosahedronGeometry(scale, 1);
+        const rock = new THREE.Mesh(rockGeometry, rockMaterial);
+        rock.position.set(x, scale / 2, z);
+        scene.add(rock);
+
+        const rockBody = new CANNON.Body({
+          mass: 0,
+          shape: new CANNON.Sphere(scale * 0.8),
+          position: new CANNON.Vec3(x, scale / 2, z)
+        });
+        world.addBody(rockBody);
+        sceneryObjects.push({ mesh: rock, body: rockBody });
+      }
+
+      const numTrees = 8;
+      for (let i = 0; i < numTrees; i++) {
+        let x, z;
+        do {
+          x = (Math.random() - 0.5) * 360;
+          z = (Math.random() - 0.5) * 360;
+        } while (
+          (Math.sqrt((x + 20) ** 2 + (z + 20) ** 2) < 15) ||
+          (Math.sqrt((x - 20) ** 2 + (z - 20) ** 2) < 20) ||
+          (Math.sqrt(x ** 2 + (z / 2) ** 2) < 25) ||
+          sceneryObjects.some(obj => Math.sqrt((x - obj.mesh.position.x) ** 2 + (z - obj.mesh.position.z) ** 2) < 5)
+        );
+
+        const treeGroup = new THREE.Group();
+        const trunkHeight = 2 + Math.random() * 1;
+        const trunkGeometry = new THREE.CylinderGeometry(0.3, 0.3, trunkHeight, 8);
+        const trunk = new THREE.Mesh(trunkGeometry, trunkMaterial);
+        trunk.position.set(0, trunkHeight / 2, 0);
+        treeGroup.add(trunk);
+
+        const foliageSize = 1.5 + Math.random() * 1;
+        const foliageGeometry = new THREE.ConeGeometry(foliageSize, foliageSize * 2, 8);
+        const foliage = new THREE.Mesh(foliageGeometry, foliageMaterial);
+        foliage.position.set(0, trunkHeight + foliageSize, 0);
+        treeGroup.add(foliage);
+
+        treeGroup.position.set(x, 0, z);
+        scene.add(treeGroup);
+
+        const treeBody = new CANNON.Body({
+          mass: 0,
+          shape: new CANNON.Cylinder(0.3, 0.3, trunkHeight + foliageSize, 8),
+          position: new CANNON.Vec3(x, (trunkHeight + foliageSize) / 2, z)
+        });
+        world.addBody(treeBody);
+        sceneryObjects.push({ mesh: treeGroup, body: treeBody });
+      }
+
+      return sceneryObjects;
+    }
+
+    function createTank(scene, world, heights, elementSize) {
+      const tankGroup = new THREE.Group();
+      const loader = new GLTFLoader();
+      let loaded = false;
+      loader.load(
+        './models/tank/scene.gltf',
+        (gltf) => {
+          const model = gltf.scene;
+          model.scale.set(10.0, 10.0, 10.0);
+          model.traverse((child) => {
+            if (child.isMesh) {
+              child.castShadow = false;
+              child.receiveShadow = false;
+            }
+          });
+          tankGroup.add(model);
+
+          tank.turretGroup = new THREE.Group();
+          scene.add(tank.turretGroup); // Independent from tank
+          const turretGeometry = new THREE.CylinderGeometry(0.2, 0.2, 1.5, 8);
+          const turretMaterial = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0x000000 });
+          const turret = new THREE.Mesh(turretGeometry, turretMaterial);
+          turret.position.set(0, 0, 0); // Relative to turretGroup
+          turret.rotation.x = Math.PI / 2;
+          tank.turretGroup.add(turret);
+          tank.turret = turret;
+          loaded = true;
+          logToFile('Tank and turret loaded successfully');
+        },
+        undefined,
+        (error) => {
+          logToFile('Tank GLTF load error: ' + error);
+          const tankGeo = new THREE.BoxGeometry(4, 1, 2.5);
+          const tankMat = new THREE.MeshStandardMaterial({ color: 0x555555 });
+          const fallbackMesh = new THREE.Mesh(tankGeo, tankMat);
+          tankGroup.add(fallbackMesh);
+
+          tank.turretGroup = new THREE.Group();
+          scene.add(tank.turretGroup);
+          const turretGeometry = new THREE.CylinderGeometry(0.2, 0.2, 1.5, 8);
+          const turretMaterial = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0x000000 });
+          const turret = new THREE.Mesh(turretGeometry, turretMaterial);
+          turret.position.set(0, 0, 0);
+          turret.rotation.x = Math.PI / 2;
+          tank.turretGroup.add(turret);
+          tank.turret = turret;
+          loaded = true;
+          logToFile('Tank fallback and turret initialized');
+        }
+      );
+
+      const tankX = -30;
+      const tankZ = 0;
+      const terrainHeight = getTerrainHeight(tankX, tankZ, heights, elementSize);
+      const initialY = terrainHeight + 1;
+
+      tankGroup.position.set(tankX, initialY, tankZ);
+      scene.add(tankGroup);
+
+      const tankBody = new CANNON.Body({
+        mass: 100,
+        position: new CANNON.Vec3(tankX, initialY, tankZ)
+      });
+      const sphereRadius = 0.5;
+      const offsets = [
+        new CANNON.Vec3(-2, -0.1, -1),
+        new CANNON.Vec3(-2, -0.1, 1),
+        new CANNON.Vec3(0, -0.1, -1),
+        new CANNON.Vec3(0, -0.1, 1),
+        new CANNON.Vec3(2, -0.1, -1),
+        new CANNON.Vec3(2, -0.1, 1)
+      ];
+      offsets.forEach(offset => {
+        const sphereShape = new CANNON.Sphere(sphereRadius);
+        tankBody.addShape(sphereShape, offset);
+      });
+      tankBody.angularFactor = new CANNON.Vec3(0, 1, 0);
+      tankBody.angularDamping = 0.99;
+      tankBody.linearDamping = 0.98;
+      world.addBody(tankBody);
+      const tank = { mesh: tankGroup, body: tankBody, turretGroup: null, turret: null, loaded: () => loaded };
+      return tank;
+    }
+
+    function getTerrainHeight(x, z, heights, elementSize) {
+      const xIndex = (x + 200) / elementSize;
+      const zIndex = (z + 200) / elementSize;
+      const x0 = Math.floor(xIndex);
+      const z0 = Math.floor(zIndex);
+      const x1 = Math.min(x0 + 1, heights[0].length - 1);
+      const z1 = Math.min(z0 + 1, heights.length - 1);
+
+      if (!heights[z0] || !heights[z1] || heights[z0][x0] === undefined || heights[z1][x1] === undefined) {
+        return 0;
+      }
+
+      const fx = xIndex - x0;
+      const fz = zIndex - z0;
+      const h00 = heights[z0][x0];
+      const h10 = heights[z0][x1];
+      const h01 = heights[z1][x0];
+      const h11 = heights[z1][x1];
+
+      const h = h00 * (1 - fx) * (1 - fz) + h10 * fx * (1 - fz) + h01 * (1 - fx) * fz + h11 * fx * fz;
+      return h;
+    }
+
+    function createDrone(scene, world, tank) {
+      const droneGroup = new THREE.Group();
+      const loader = new GLTFLoader();
+      let loaded = false;
+      loader.load(
+        './models/w-drone/scene.gltf',
+        (gltf) => {
+          const model = gltf.scene;
+          model.scale.set(2.1, 2.1, 2.1);
+          model.traverse((child) => {
+            if (child.isMesh) {
+              child.castShadow = false;
+              child.receiveShadow = false;
+            }
+          });
+          droneGroup.add(model);
+          if (gltf.animations && gltf.animations.length > 0) {
+            drone.mixer = new THREE.AnimationMixer(model);
+            const action = drone.mixer.clipAction(gltf.animations[0]);
+            action.play();
+          }
+          loaded = true;
+          logToFile('Drone loaded successfully');
+        },
+        undefined,
+        (error) => {
+          logToFile('Drone GLTF load error: ' + error);
+          const droneGeo = new THREE.BoxGeometry(1, 0.5, 1);
+          const droneMat = new THREE.MeshStandardMaterial({ color: 0x00ff00 });
+          const fallbackMesh = new THREE.Mesh(droneGeo, droneMat);
+          droneGroup.add(fallbackMesh);
+          loaded = true;
+          logToFile('Drone fallback initialized');
+        }
+      );
+
+      const fireGeometry = new THREE.BufferGeometry();
+      const vertices = [];
+      for (let i = 0; i < 5; i++) {
+        vertices.push((Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5);
+      }
+      fireGeometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+      const fireMaterial = new THREE.PointsMaterial({
+        size: 0.05,
+        color: 0xff8800,
+        transparent: true,
+        blending: THREE.AdditiveBlending
+      });
+      const fireParticles = new THREE.Points(fireGeometry, fireMaterial);
+      fireParticles.position.set(0, -1, 0);
+      fireParticles.visible = false;
+      droneGroup.add(fireParticles);
+
+      // MODIFIED: Use wide spawn in ±90° arc
+      const spawn = getRandomSpawnPoint(tank);
+      droneGroup.position.set(spawn.x, spawn.y, spawn.z);
+
+      const droneBody = new CANNON.Body({
+        mass: 1,
+        shape: new CANNON.Sphere(1),
+        position: new CANNON.Vec3(spawn.x, spawn.y, spawn.z)
+      });
+      droneBody.angularDamping = 0.95;
+      droneBody.linearDamping = 0.9;
+      droneBody.angularFactor = new CANNON.Vec3(0, 1, 0);
+      droneBody.velocity.set(0, 0, 0);
+      world.addBody(droneBody);
+      const drone = { 
+        mesh: droneGroup, 
+        body: droneBody, 
+        target: tank, 
+        isActive: false, 
+        isOrbital: false, 
+        fireParticles, 
+        health: 50, 
+        loaded: () => loaded 
+      };
+      logToFile(`Drone created: isActive=${drone.isActive}, loaded=${drone.loaded()}, pos=${spawn.x},${spawn.y},${spawn.z}`);
+      return drone;
+    }
+
+    function createRounds(scene, world, drones, tank) {
+      const rounds = [];
+      const roundGeometry = new THREE.SphereGeometry(0.15, 8, 8);
+      const roundMaterial = new THREE.MeshStandardMaterial({ color: 0xff0000 });
+
+      function addRound() {
+        if (!tank.turret || !tank.loaded()) return;
+        const activeDrone = drones.find(d => d.isActive && d.loaded());
+        if (!activeDrone) return;
+        const roundGroup = new THREE.Group();
+        const mesh = new THREE.Mesh(roundGeometry, roundMaterial);
+        mesh.visible = true;
+        roundGroup.add(mesh);
+
+        const trailMaterial = new THREE.MeshBasicMaterial({ color: 0xff8800, transparent: true, opacity: 1 });
+        const trailGeometry = new THREE.BoxGeometry(0.05, 0.05, 2);
+        const trail = new THREE.Mesh(trailGeometry, trailMaterial);
+        trail.position.z = -1;
+        trail.visible = true;
+        roundGroup.add(trail);
+
+        const flashGeometry = new THREE.SphereGeometry(0.2, 8, 8);
+        const flashMaterial = new THREE.MeshBasicMaterial({ color: 0xffff00, transparent: true, opacity: 0.8 });
+        const flash = new THREE.Mesh(flashGeometry, flashMaterial);
+        flash.position.copy(tank.turret.getWorldPosition(new THREE.Vector3()));
+        flash.visible = true;
+        scene.add(flash);
+        setTimeout(() => {
+          scene.remove(flash);
+        }, 50);
+
+        const turretWorldPos = tank.turret.getWorldPosition(new THREE.Vector3());
+        const pos = new CANNON.Vec3(turretWorldPos.x, turretWorldPos.y, turretWorldPos.z);
+        roundGroup.position.copy(pos);
+        roundGroup.visible = true;
+        scene.add(roundGroup);
+        if (performance.now() - lastRoundLogTime > 1000) {
+          logToFile(`Round added: ${pos.x}, ${pos.y}, ${pos.z}, Visible: ${roundGroup.visible}, Mesh visible: ${mesh.visible}, Trail visible: ${trail.visible}, Scene children: ${scene.children.length}, Camera pos: ${camera.position.x}, ${camera.position.y}, ${camera.position.z}, Round count: ${rounds.length}`);
+          lastRoundLogTime = performance.now();
+        }
+        const body = new CANNON.Body({
+          mass: 0.05,
+          shape: new CANNON.Sphere(0.15),
+          position: pos
+        });
+        if (activeDrone) {
+          const toTarget = activeDrone.body.position.vsub(pos).unit();
+          body.velocity.copy(toTarget.scale(30));
+        }
+        world.addBody(body);
+        rounds.push({ mesh: roundGroup, body });
+        renderer.compile(scene, camera);
+      }
+
+      return { rounds, addRound };
+    }
+
+    function setupInterdictorPhysics(world, drones, tank) {
+      const droneMaterial = new CANNON.Material('drone');
+      const tankMaterial = new CANNON.Material('tank');
+      const contactMaterial = new CANNON.ContactMaterial(droneMaterial, tankMaterial, {
+        friction: 0.1,
+        restitution: 0.7
+      });
+      world.addContactMaterial(contactMaterial);
+      drones.forEach(d => {
+        d.body.material = droneMaterial;
+        d.body.addEventListener('collide', (event) => {
+          if (event.body === tank.body && d.body.position.y < 5) {
+            d.isActive = false;
+            d.health = 0;
+            logToFile(`Drone collided with tank, deactivated: pos=${d.body.position.x},${d.body.position.y},${d.body.position.z}`);
+          }
+        });
+      });
+      tank.body.material = tankMaterial;
+    }
+
+    function createHealthMeter() {
+      const canvas = document.getElementById('healthBar');
+      canvas.width = 200;
+      canvas.height = 40;
+      const ctx = canvas.getContext('2d');
+      return ctx;
+    }
+
+    function updateHealthMeter(ctx, drones, waveSize, remainingDrones) {
+      ctx.clearRect(0, 0, 200, 40);
+      const activeDrone = drones.find(drone => drone.isActive);
+      const health = activeDrone ? Math.max(0, activeDrone.health) : 0;
+      ctx.fillStyle = `hsl(${health * 2}, 100%, 50%)`;
+      ctx.fillRect(0, 0, health * 2, 20);
+      ctx.strokeStyle = '#000';
+      ctx.strokeRect(0, 0, 200, 20);
+      ctx.fillStyle = '#fff';
+      ctx.font = '14px Arial';
+      ctx.fillText(`Health: ${health}`, 5, 15);
+      ctx.fillText(`Wave: ${waveSize} drones, ${remainingDrones} remaining`, 5, 35);
+    }
+
+    function animateDrone(d, tank, delta) {
+  if (!d.loaded()) return;
+  if (d.isOrbital) {
+    const time = performance.now() / 1000;
+    const tankPos = tank.body.position;
+    d.body.position.set(
+      tankPos.x + 30 * Math.cos(time * 0.5),
+      20 + 5 * Math.sin(time),
+      tankPos.z + 30 * Math.sin(time * 0.5)
+    );
+    d.body.velocity.set(0, 0, 0);
+    const yaw = Math.atan2(d.body.position.z - tankPos.z, d.body.position.x - tankPos.x) * 180 / Math.PI;
+    const pitch = 20 * Math.cos(time);
+    d.body.quaternion.setFromEuler(new THREE.Euler(0, yaw * Math.PI / 180, pitch * Math.PI / 180));
+    d.fireParticles.visible = false;
+  } else if (d.isActive) {
+    const direction = new CANNON.Vec3(
+      tank.body.position.x - d.body.position.x,
+      tank.body.position.y - d.body.position.y,
+      tank.body.position.z - d.body.position.z
+    );
+    const distance = direction.length();
+    // NEW: Deactivate drone if too close to tank
+    if (distance < 1) {
+      d.isActive = false;
+      d.health = 0;
+      scene.remove(d.mesh);
+      logToFile(`Drone deactivated due to proximity: pos=${d.body.position.x},${d.body.position.y},${d.body.position.z}`);
+    } else {
+      direction.normalize();
+      const maxSpeed = 10;
+      const desiredVel = direction.scale(maxSpeed);
+      const currentVel = d.body.velocity;
+      const velError = desiredVel.vsub(currentVel);
+      const k = 3;
+      const diveForce = velError.scale(k * d.body.mass);
+      d.body.applyForce(diveForce, d.body.position);
+    }
+
+    d.fireParticles.visible = false;
+    const positions = d.fireParticles.geometry.attributes.position.array;
+    for (let i = 0; i < positions.length; i += 3) {
+      positions[i + 1] -= 0.02 * delta * 60;
+      if (positions[i + 1] < -1) positions[i + 1] = 0;
+    }
+    d.fireParticles.geometry.attributes.position.needsUpdate = true;
+  } else {
+    d.body.velocity.set(0, 0, 0);
+    d.fireParticles.visible = false;
+    scene.remove(d.mesh);
+  }
+
+  if (d.isActive || d.isOrbital) {
+    d.mesh.position.copy(d.body.position);
+    d.mesh.quaternion.copy(d.body.quaternion);
+    if (d.mixer) d.mixer.update(delta);
+  }
+  logToFile(`Drone state: isActive=${d.isActive}, loaded=${d.loaded()}, pos=${d.body.position.x},${d.body.position.y},${d.body.position.z}`);
+}
+        const distance = direction.length();
+        if (distance > 0.1) {
+          direction.normalize();
+          const maxSpeed = 10;
+          const desiredVel = direction.scale(maxSpeed);
+          const currentVel = d.body.velocity;
+          const velError = desiredVel.vsub(currentVel);
+          const k = 3;
+          const diveForce = velError.scale(k * d.body.mass);
+          d.body.applyForce(diveForce, d.body.position);
+        } else {
+          d.body.velocity.set(0, 0, 0);
+        }
+
+        d.fireParticles.visible = false;
+        const positions = d.fireParticles.geometry.attributes.position.array;
+        for (let i = 0; i < positions.length; i += 3) {
+          positions[i + 1] -= 0.02 * delta * 60;
+          if (positions[i + 1] < -1) positions[i + 1] = 0;
+        }
+        d.fireParticles.geometry.attributes.position.needsUpdate = true;
+      } else {
+        d.body.velocity.set(0, 0, 0);
+        d.fireParticles.visible = false;
+        scene.remove(d.mesh);
+      }
+
+      if (d.isActive || d.isOrbital) {
+        d.mesh.position.copy(d.body.position);
+        d.mesh.quaternion.copy(d.body.quaternion);
+        if (d.mixer) d.mixer.update(delta);
+      }
+      logToFile(`Drone state: isActive=${d.isActive}, loaded=${d.loaded()}, pos=${d.body.position.x},${d.body.position.y},${d.body.position.z}`);
+    }
+
+    function monteCarloHitProbability(drones, tank, numSamples = 5) {
+  if (!tank.turret || !tank.loaded()) return 0;
+  let closestDrone = null;
+  let minDistance = Infinity;
+  drones.forEach(d => {
+    if (d.isActive && d.loaded()) {
+      const dist = d.body.position.distanceTo(tank.body.position);
+      if (dist < minDistance) {
+        minDistance = dist;
+        closestDrone = d;
+      }
+    }
+  });
+  if (!closestDrone || !closestDrone.body || !closestDrone.body.position) {
+    logToFile('No valid closest drone for hit probability');
+    return 0;
+  }
+  if (isNaN(closestDrone.body.position.x) || isNaN(closestDrone.body.position.y) || isNaN(closestDrone.body.position.z)) {
+    logToFile('Invalid drone position');
+    return 0;
+  }
+
+  let hits = 0;
+  const turretWorldPos = tank.turret.getWorldPosition(new THREE.Vector3());
+  if (isNaN(turretWorldPos.x) || isNaN(turretWorldPos.y) || isNaN(turretWorldPos.z)) {
+    logToFile('Invalid turret position: ' + JSON.stringify(turretWorldPos));
+    return 0;
+  }
+  const toTarget = new CANNON.Vec3(
+    closestDrone.body.position.x - turretWorldPos.x,
+    closestDrone.body.position.y - turretWorldPos.y,
+    closestDrone.body.position.z - turretWorldPos.z
+  );
+  if (toTarget.length() < 0.001 || isNaN(toTarget.x) || isNaN(toTarget.y) || isNaN(toTarget.z)) {
+    logToFile('Invalid toTarget vector');
+    return 0;
+  }
+  toTarget.normalize();
+  const az = Math.atan2(toTarget.x, toTarget.z); // Fix: x, z
+  const el = Math.asin(toTarget.y);
+  const randNormal = () => (Math.random() + Math.random() + Math.random() + Math.random() - 2) / 2;
+
+  for (let i = 0; i < numSamples; i++) {
+    const testAz = az + randNormal() * (1 * Math.PI / 180);
+    const testEl = el + randNormal() * (1 * Math.PI / 180);
+    const dir = new CANNON.Vec3(
+      Math.cos(testEl) * Math.sin(testAz), // x
+      Math.sin(testEl),
+      Math.cos(testEl) * Math.cos(testAz) // z
+    );
+    let closest = Infinity;
+    for (let t = 0; t < 200; t += 1) {
+      const pos = dir.scale(t).vadd(new CANNON.Vec3(turretWorldPos.x, turretWorldPos.y, turretWorldPos.z));
+      const dist = pos.distanceTo(closestDrone.body.position);
+      if (isNaN(dist)) {
+        logToFile(`NaN in hit probability: pos=${pos.x},${pos.y},${pos.z}, drone=${closestDrone.body.position.x},${closestDrone.body.position.y},${closestDrone.body.position.z}`);
+        continue;
+      }
+      closest = Math.min(closest, dist);
+    }
+    if (closest < 20 && !isNaN(closest)) hits++;
+    if (performance.now() - lastHitLogTime > 5000) {
+      logToFile(`Hit check: closest=${closest}, hits=${hits}`);
+    }
+  }
+  return hits / numSamples;
+}
+
+    // NEW: Helper to generate spawn points in a 180° arc (±90° from tank forward)
+    function getRandomSpawnPoint(tank) {
+      const minRadius = 50;
+      const maxRadius = 150;
+      const angleRange = Math.PI / 2; // 90° in radians
+      const randomAngle = (Math.random() -0.5) * 2 * angleRange + tankHeading; // -90° to +90°
+      const randomRadius = minRadius + Math.random() * (maxRadius - minRadius);
+      // Use tank's rotation to align arc with its forward direction (+Z at rotation.y = 0)
+      const tankHeading = tank.mesh.rotation.y;
+      const spawnAngle = randomAngle + tankHeading; // Align with tank's forward
+      const spawnX = tank.body.position.x + randomRadius * Math.sin(spawnAngle);
+      const spawnZ = tank.body.position.z + randomRadius * Math.cos(spawnAngle);
+      const spawnY = 80 + (Math.random() - 0.5) * 10; // Slight Y variation
+
+      // Avoid spawning near buildings
+      const buildings = [new THREE.Vector3(-20, 0, -20), new THREE.Vector3(20, 0, 20)]; // From createBuildings
+      let isValid = true;
+      buildings.forEach(build => {
+        const dist = Math.sqrt((spawnX - build.x) ** 2 + (spawnZ - build.z) ** 2);
+        if (dist < 20) isValid = false; // Avoid within 20 units of buildings
+      });
+      // Retry up to 5 times to avoid recursion depth issues
+      let retries = 0;
+      while (!isValid && retries < 5) {
+        const retryAngle = (Math.random() - 0.5) * 2 * angleRange + tankHeading;
+        const retryRadius = minRadius + Math.random() * (maxRadius - minRadius);
+        spawnX = tank.body.position.x + retryRadius * Math.sin(retryAngle);
+        spawnZ = tank.body.position.z + retryRadius * Math.cos(retryAngle);
+        isValid = true;
+        buildings.forEach(build => {
+          const dist = Math.sqrt((spawnX - build.x) ** 2 + (spawnZ - build.z) ** 2);
+          if (dist < 20) isValid = false;
+        });
+        retries++;
+      }
+      if (!isValid) {
+        logToFile('Failed to find valid spawn after retries, using default');
+        spawnX = tank.body.position.x + 50; // Fallback to safe position
+        spawnZ = tank.body.position.z + 50;
+      }
+      return { x: spawnX, y: spawnY, z: spawnZ };
+    }
+
+    // Main setup
+    const scene = createScene();
+    const camera = createCamera();
+    const renderer = createRenderer();
+    const controls = createOrbitControls(camera, renderer);
+
+    if (!(renderer.domElement.getContext('webgl') || renderer.domElement.getContext('webgl2'))) {
+      logToFile('WebGL not supported');
+    }
+
+    const world = new CANNON.World();
+    world.gravity.set(0, -9.82, 0);
+    world.broadphase = new CANNON.SAPBroadphase(world);
+    world.defaultContactMaterial.friction = 0.1;
+    world.defaultContactMaterial.contactEquationStiffness = 1e11;
+    world.defaultContactMaterial.contactEquationRelaxation = 5;
+
+    const directionalLight = createLights(scene);
+    const skyboxTexture = createSkybox(scene);
+    const { terrain, heights, elementSize } = createTerrain(scene, world);
+    createBuildings(scene, world);
+    const scenery = createScenery(scene, world);
+
+    const tank = createTank(scene, world, heights, elementSize);
+    const maxDrones = 20; // Support wave of 20
+    const drones = [];
+    for (let i = 0; i < maxDrones; i++) {
+      drones.push(createDrone(scene, world, tank));
+    }
+    const roundsManager = createRounds(scene, world, drones, tank);
+    setupInterdictorPhysics(world, drones, tank);
+
+    let flashParticles = [];
+    let timeOfDay = 12;
+    let lastTimeOfDay = timeOfDay;
+    const healthCtx = createHealthMeter();
+    let waveSize = 0;
+    let remainingDrones = 0;
+    let spawnDelay = 2;
+    let lastSpawnTime = 0;
+    let lastFireTime = 0;
+    const fireRate = 0.06;
+    let lastLogTime = 0;
+    let lastHitLogTime = 0;
+    let lastRoundLogTime = 0;
+    let isLoaded = false;
+
+    // Camera mode logic
+    let cameraMode = 'tank';
+    const cameraOffsetTank = new THREE.Vector3(0, 5, -5);
+    const cameraOffsetDrone = new THREE.Vector3(0, 2, 5);
+    const cameraLerp = 0.01;
+
+    // Tank controls
+    const tankSpeed = 10;
+    const tankTurnSpeed = 0.5;
+    const acceleration = 20;
+    const deceleration = 10;
+    let tankVelocity = new THREE.Vector3();
+    const keys = { w: false, s: false, a: false, d: false };
+
+    // Event listeners
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'w') keys.w = true;
+      if (event.key === 's') keys.s = true;
+      if (event.key === 'a') keys.a = true;
+      if (event.key === 'd') keys.d = true;
+      if (event.key === '5') {
+        waveSize = 5;
+        remainingDrones = waveSize;
+        spawnDelay = 2;
+        lastSpawnTime = 0;
+        logToFile('Wave started: 5 drones');
+      }
+      if (event.key === '0') {
+        waveSize = 10;
+        remainingDrones = waveSize;
+        spawnDelay = 3.5;
+        lastSpawnTime = 0;
+        logToFile('Wave started: 10 drones');
+      }
+      if (event.key === '2') {
+        waveSize = 20;
+        remainingDrones = waveSize;
+        spawnDelay = 5;
+        lastSpawnTime = 0;
+        logToFile('Wave started: 20 drones');
+      }
+      if (event.key === 'o') {
+        drones.forEach(drone => {
+          drone.isOrbital = true;
+          drone.isActive = false;
+          scene.add(drone.mesh);
+          logToFile(`Drone ${drones.indexOf(drone)} set to orbital`);
+        });
+        logToFile('All drones in orbital mode!');
+      }
+      if (event.key === 'c') {
+        logToFile('Switching camera mode, current: ' + cameraMode);
+        if (cameraMode === 'tank') {
+          cameraMode = 'drone';
+          logToFile('Camera mode: Drone');
+          const activeDrone = drones.find(drone => drone.isActive && drone.loaded());
+          if (activeDrone) {
+            const dronePos = activeDrone.mesh.position;
+            const offset = cameraOffsetDrone.clone();
+            camera.position.copy(dronePos).add(offset);
+            camera.lookAt(dronePos);
+          }
+        } else if (cameraMode === 'drone') {
+          cameraMode = 'free';
+          logToFile('Camera mode: Free');
+          controls.enabled = true;
+          if (tank.loaded()) controls.target.copy(tank.mesh.position);
+        } else {
+          cameraMode = 'tank';
+          logToFile('Camera mode: Tank');
+          if (tank.loaded() && tank.turret) {
+            const tankPos = new THREE.Vector3().copy(tank.mesh.position);
+            const tankQuat = tank.mesh.quaternion;
+            const offset = cameraOffsetTank.clone().applyQuaternion(tankQuat);
+            camera.position.copy(tankPos).add(offset);
+            camera.lookAt(tank.mesh.position.clone().add(new THREE.Vector3(0, 1, 0)));
+          }
+        }
+        controls.enabled = (cameraMode === 'free');
+      }
+      if (event.key === 'r') {
+        drones.forEach(drone => {
+          // MODIFIED: Use wide spawn in ±90° arc
+          const spawn = getRandomSpawnPoint(tank);
+          drone.body.position.set(spawn.x, spawn.y, spawn.z);
+          drone.body.velocity.set(0, 0, 0);
+          drone.body.quaternion.set(0, 0, 0, 1);
+          drone.isActive = false;
+          drone.isOrbital = false;
+          drone.health = 50;
+          drone.mesh.position.copy(drone.body.position);
+          drone.mesh.quaternion.copy(drone.body.quaternion);
+          scene.remove(drone.mesh);
+          logToFile(`Drone ${drones.indexOf(drone)} reset: pos=${spawn.x},${spawn.y},${spawn.z}`);
+        });
+        waveSize = 0;
+        remainingDrones = 0;
+        logToFile('All drones reset! Wave cleared.');
+      }
+      if (event.key === 'l') {
+        saveLogs();
+        logToFile('Logs saved to game_logs.txt');
+      }
+      if (event.key === 'Escape') {
+        location.reload();
+      }
+      if (event.key === '[') {
+        timeOfDay = (timeOfDay - 1 + 24) % 24;
+        logToFile('Time of day: ' + timeOfDay);
+        directionalLight.intensity = Math.max(0.2, timeOfDay / 12);
+        directionalLight.color.setHSL(timeOfDay / 24, 0.5, timeOfDay < 6 || timeOfDay > 18 ? 0.2 : 0.5);
+        scene.background = new THREE.Color().setHSL(timeOfDay / 24, 0.5, timeOfDay < 6 || timeOfDay > 18 ? 0.2 : 0.5);
+      }
+      if (event.key === ']') {
+        timeOfDay = (timeOfDay + 1) % 24;
+        logToFile('Time of day: ' + timeOfDay);
+        directionalLight.intensity = Math.max(0.2, timeOfDay / 12);
+        directionalLight.color.setHSL(timeOfDay / 24, 0.5, timeOfDay < 6 || timeOfDay > 18 ? 0.2 : 0.5);
+        scene.background = new THREE.Color().setHSL(timeOfDay / 24, 0.5, timeOfDay < 6 || timeOfDay > 18 ? 0.2 : 0.5);
+      }
+    });
+
+    window.addEventListener('keyup', (event) => {
+      if (event.key === 'w') keys.w = false;
+      if (event.key === 's') keys.s = false;
+      if (event.key === 'a') keys.a = false; // FIXED: Corrected from keys.a = true
+      if (event.key === 'd') keys.d = false; // FIXED: Corrected from keys.d = true
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      healthCtx.canvas.width = 200;
+      updateHealthMeter(healthCtx, drones, waveSize, remainingDrones);
+    });
+
+    const clock = new THREE.Clock();
+    function animate() {
+      try {
+        if (!isLoaded || !tank.body || !tank.turret || !tank.turretGroup) {
+          logToFile(`Animate skipped: isLoaded=${isLoaded}, tank.body=${!!tank.body}, tank.turret=${!!tank.turret}, tank.turretGroup=${!!tank.turretGroup}`);
+          return;
+        }
+        requestAnimationFrame(animate);
+        const delta = clock.getDelta() || 1 / 60;
+        const time = performance.now() / 1000;
+        world.step(1/60, delta, 3);
+
+        // Tank movement
+        const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(tank.mesh.quaternion);
+        if (keys.w) {
+          tankVelocity.add(forward.multiplyScalar(-acceleration * delta));
+        } else if (keys.s) {
+          tankVelocity.add(forward.multiplyScalar(acceleration * delta));
+        } else {
+          tankVelocity.lerp(new THREE.Vector3(), deceleration * delta);
+        }
+        if (keys.a) {
+          tank.body.angularVelocity.y = tankTurnSpeed;
+        } else if (keys.d) {
+          tank.body.angularVelocity.y = -tankTurnSpeed;
+        } else {
+          tank.body.angularVelocity.y = 0;
+        }
+        tank.body.velocity.set(tankVelocity.x, tank.body.velocity.y, tankVelocity.z);
+
+        if (!keys.w && !keys.s && !keys.a && !keys.d) {
+          tank.body.velocity.y = 0;
+          tank.body.force.y = 0;
+        }
+
+        const terrainHeight = getTerrainHeight(tank.body.position.x, tank.body.position.z, heights, elementSize);
+        tank.body.position.y = THREE.MathUtils.lerp(tank.body.position.y, terrainHeight + 1.35, 1.0);
+
+        if (time - lastLogTime > 10) {
+          logToFile(`Active drones: ${drones.filter(d => d.isActive).length}, Wave size: ${waveSize}, Remaining: ${remainingDrones}, Loaded: ${isLoaded}`);
+          logToFile(`Camera pos: ${camera.position.x}, ${camera.position.y}, ${camera.position.z}`);
+          logToFile(`Tank rotation.y: ${tank.mesh.rotation.y}`);
+          lastLogTime = time;
+        }
+
+        tank.mesh.position.copy(tank.body.position);
+        tank.mesh.quaternion.copy(tank.body.quaternion);
+
+        // Update turret position
+        tank.turretGroup.position.copy(tank.mesh.position.clone().add(new THREE.Vector3(0, 2, 0)));
+
+        // Turret tracking
+        const closestDrone = drones.find(d => d.isActive && d.loaded());
+        if (closestDrone) {
+          logToFile(`Turret tracking active: drone pos: ${closestDrone.mesh.position.x}, ${closestDrone.mesh.position.y}, ${closestDrone.mesh.position.z}`);
+          const turretWorldPos = tank.turretGroup.getWorldPosition(new THREE.Vector3());
+          const direction = new THREE.Vector3().subVectors(closestDrone.mesh.position, turretWorldPos);
+          const horizontalDist = Math.sqrt(direction.x ** 2 + direction.z ** 2);
+          if (horizontalDist > 0.001) { // Avoid division by zero 
+            const azimuth = Math.atan2(direction.x, direction.z); // no longer Relative to tank
+            const elevation = Math.atan2(direction.y, horizontalDist);
+            tank.turretGroup.rotation.y = azimuth;
+            tank.turret.rotation.x = Math.PI / 2 + elevation;
+            logToFile(`Turret tracking: drone pos: ${closestDrone.mesh.position.x}, ${closestDrone.mesh.position.y}, ${closestDrone.mesh.position.z}, azimuth: ${azimuth}, elevation: ${elevation}`);
+          } else {
+            tank.turretGroup.rotation.y = tank.mesh.rotation.y;
+            tank.turret.rotation.x = Math.PI / 2;
+            logToFile('Turret tracking skipped: No drone');
+        }
+
+        // Manage drone spawning
+        if (remainingDrones > 0 && time - lastSpawnTime > spawnDelay && drones.filter(d => d.isActive).length < Math.ceil(wavesize / 2)) {
+          const inactiveDrone = drones.find(d => !d.isActive && !d.isOrbital && d.loaded());
+          if (inactiveDrone) {
+            // MODIFIED: Use wide spawn in ±90° arc
+            const spawn = getRandomSpawnPoint(tank);
+            inactiveDrone.body.position.set(spawn.x, spawn.y, spawn.z);
+            inactiveDrone.body.velocity.set(0, 0, 0);
+            inactiveDrone.body.quaternion.set(0, 0, 0, 1);
+            inactiveDrone.health = 50;
+            inactiveDrone.isActive = true;
+            inactiveDrone.isOrbital = false;
+            inactiveDrone.mesh.position.copy(inactiveDrone.body.position);
+            inactiveDrone.mesh.quaternion.copy(inactiveDrone.body.quaternion);
+            scene.add(inactiveDrone.mesh);
+            logToFile(`Spawning drone at: ${spawn.x}, ${spawn.y}, ${spawn.z}, isActive=${inactiveDrone.isActive}, loaded=${inactiveDrone.loaded()}`);
+            remainingDrones--;
+            lastSpawnTime = time;
+            spawnDelay = 2 + Math.random() * 1; // UPDATED: Random 2-3 second delay for staggered spawns
+            logToFile(`Drone spawned! ${remainingDrones} remaining in wave.`);
+          } else {
+            logToFile('No inactive drone available for spawning');
+          }
+        }
+
+        // Animate drones
+        drones.forEach(d => animateDrone(d, tank, delta));
+
+        // MK52-7.62 firing
+        if (drones.some(d => d.isActive && d.loaded()) && time - lastFireTime > fireRate && roundsManager.rounds.length < 5) {
+          logToFile(`Auto-firing MK52-7.62, active drones: ${drones.filter(d => d.isActive).length}`);
+          roundsManager.addRound();
+          lastFireTime = time;
+        }
+
+        for (let i = flashParticles.length - 1; i >= 0; i--) {
+          flashParticles[i].life -= delta;
+          flashParticles[i].particle.material.opacity = Math.max(0, flashParticles[i].life / 0.5);
+          if (flashParticles[i].life <= 0) {
+            scene.remove(flashParticles[i].particle);
+            flashParticles.splice(i, 1);
+          }
+        }
+
+        // Camera logic
+        if (cameraMode === 'tank' && tank.mesh && tank.turret && tank.loaded()) {
+          controls.enabled = false;
+          camera.position.copy(tank.mesh.position).add(cameraOffsetTank);
+          camera.lookAt(tank.mesh.position.clone().add(new THREE.Vector3(0, 5, 0)));
+          logToFile(`Tank camera pos: ${camera.position.x}, ${camera.position.y}, ${camera.position.z}`);
+          camera.up.set(0, 1, 0);
+        } else if (cameraMode === 'drone' && tank.loaded()) {
+          controls.enabled = false;
+          const activeDrone = drones.find(drone => drone.isActive && drone.loaded());
+          if (activeDrone) {
+            const dronePos = activeDrone.mesh.position;
+            const offset = cameraOffsetDrone.clone();
+            camera.position.lerp(dronePos.add(offset), 0.01);
+            camera.lookAt(dronePos);
+            camera.up.set(0, 1, 0);
+          }
+        } else if (cameraMode === 'free') {
+          controls.enabled = true;
+          controls.update();
+        }
+
+        if (Math.floor(time) % 5 === 0 && Math.floor(time) !== Math.floor((performance.now() - delta * 1000) / 1000)) {
+          logToFile('Hit probability: ' + monteCarloHitProbability(drones, tank));
+        }
+
+        updateHealthMeter(healthCtx, drones, waveSize, remainingDrones);
+
+        renderer.render(scene, camera);
+      } catch (error) {
+        logToFile('Render error: ' + error.message + ', Stack: ' + error.stack);
+      }
+    }
+
+    // Start animation after models load
+    function checkLoaded() {
+      const tankLoaded = tank.loaded();
+      const droneLoadedCount = drones.filter(d => d.loaded()).length;
+      const webGLSupported = renderer.domElement.getContext('webgl') || renderer.domElement.getContext('webgl2');
+      logToFile(`Checking load: Tank: ${tankLoaded}, Drones: ${droneLoadedCount}/${maxDrones}, WebGL: ${webGLSupported}`);
+      if (tankLoaded && droneLoadedCount > 0 && webGLSupported) {
+        isLoaded = true;
+        setTimeout(() => {
+          waveSize = 5;
+          remainingDrones = waveSize;
+          spawnDelay = 2;
+          logToFile('Wave auto-started: 5 drones');
+        }, 2000);
+        renderer.render(scene, camera);
+        animate();
+      } else {
+        setTimeout(checkLoaded, 500);
+      }
+    }
+    checkLoaded();
+  </script>
+</body>
+</html>

@@ -1,0 +1,808 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Three.js Tank and Drone with Physics</title>
+    <style>
+        body { margin: 0; }
+        canvas { display: block; }
+        #healthBar { position: absolute; top: 10px; left: 10px; }
+    </style>
+</head>
+<body>
+    <canvas id="healthBar"></canvas>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.167.1/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.167.1/examples/jsm/",
+                "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+            }
+        }
+    </script>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+        import * as CANNON from 'cannon-es';
+
+        // Scene setup
+        function createScene() {
+            const scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87CEEB);
+            console.log('Scene created');
+            return scene;
+        }
+
+        function createCamera() {
+            const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 5000);
+            camera.position.set(0, 50, 100);
+            camera.lookAt(0, 0, 0);
+            console.log('Camera created');
+            return camera;
+        }
+
+        function createRenderer() {
+            const renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.body.appendChild(renderer.domElement);
+            console.log('Renderer created');
+            return renderer;
+        }
+
+        function createOrbitControls(camera, renderer) {
+            const controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            console.log('Controls created');
+            return controls;
+        }
+
+        function createLights(scene) {
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+            scene.add(ambientLight);
+
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 1);
+            directionalLight.position.set(50, 100, 50);
+            directionalLight.castShadow = true;
+            directionalLight.shadow.mapSize.width = 2048;
+            directionalLight.shadow.mapSize.height = 2048;
+            directionalLight.shadow.camera.near = 0.5;
+            directionalLight.shadow.camera.far = 500;
+            directionalLight.shadow.camera.left = -100;
+            directionalLight.shadow.camera.right = 100;
+            directionalLight.shadow.camera.top = 100;
+            directionalLight.shadow.camera.bottom = -100;
+            scene.add(directionalLight);
+            console.log('Lights created');
+            return directionalLight;
+        }
+
+        function createSkybox(scene) {
+            const skyGeometry = new THREE.SphereGeometry(2500, 32, 32);
+            const skyMaterial = new THREE.MeshBasicMaterial({
+                color: 0x87CEEB,
+                side: THREE.BackSide
+            });
+            const skybox = new THREE.Mesh(skyGeometry, skyMaterial);
+            scene.add(skybox);
+            console.log('Skybox created');
+        }
+
+        function createTerrain(scene, world) {
+            const terrainGeometry = new THREE.PlaneGeometry(200, 200, 50, 50);
+            const terrainMaterial = new THREE.MeshStandardMaterial({ color: 0x228B22 });
+            const terrain = new THREE.Mesh(terrainGeometry, terrainMaterial);
+            terrain.rotation.x = -Math.PI / 2;
+            terrain.receiveShadow = true;
+            scene.add(terrain);
+
+            const groundBody = new CANNON.Body({
+                mass: 0,
+                shape: new CANNON.Plane(),
+                material: new CANNON.Material('ground')
+            });
+            groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+            world.addBody(groundBody);
+            console.log('Terrain created');
+            return terrain;
+        }
+
+        function createBuildings(scene, world) {
+            const buildingMaterial = new THREE.MeshStandardMaterial({ color: 0x808080 });
+            const buildingShape = new CANNON.Box(new CANNON.Vec3(5, 10, 5));
+
+            const building1 = new THREE.Mesh(new THREE.BoxGeometry(10, 20, 10), buildingMaterial);
+            building1.position.set(-20, 10, -20);
+            building1.castShadow = true;
+            building1.receiveShadow = true;
+            scene.add(building1);
+
+            const building1Body = new CANNON.Body({
+                mass: 0,
+                shape: buildingShape,
+                position: new CANNON.Vec3(-20, 10, -20)
+            });
+            world.addBody(building1Body);
+
+            const building2 = new THREE.Mesh(new THREE.BoxGeometry(15, 30, 15), buildingMaterial);
+            building2.position.set(20, 15, 20);
+            building2.castShadow = true;
+            building2.receiveShadow = true;
+            scene.add(building2);
+
+            const building2Body = new CANNON.Body({
+                mass: 0,
+                shape: new CANNON.Box(new CANNON.Vec3(7.5, 15, 7.5)),
+                position: new CANNON.Vec3(20, 15, 20)
+            });
+            world.addBody(building2Body);
+            console.log('Buildings created');
+        }
+
+        function createTank(scene, world) {
+            const tankGroup = new THREE.Group();
+
+            const loader = new GLTFLoader();
+            loader.load(
+                './models/tank/scene.gltf',
+                (gltf) => {
+                    const model = gltf.scene;
+                    model.scale.set(10.0, 10.0, 10.0);
+                    model.traverse((child) => {
+                        if (child.isMesh) {
+                            child.castShadow = true;
+                            child.receiveShadow = true;
+                        }
+                    });
+                    tankGroup.add(model);
+
+                    const turretGeometry = new THREE.CylinderGeometry(0.2, 0.2, 1.5, 8);
+                    const turretMaterial = new THREE.MeshStandardMaterial({ color: 0x333333 });
+                    const turret = new THREE.Mesh(turretGeometry, turretMaterial);
+                    turret.position.set(0, 2, 0);
+                    turret.rotation.x = Math.PI / 2;
+                    tankGroup.add(turret);
+                    tank.turret = turret;
+
+                    console.log('Tank GLTF loaded!');
+                },
+                undefined,
+                (error) => {
+                    console.error('Tank GLTF load error:', error);
+                }
+            );
+
+            tankGroup.position.set(-30, 0, 0);
+            scene.add(tankGroup);
+
+            const tankBody = new CANNON.Body({
+                mass: 100,
+                shape: new CANNON.Box(new CANNON.Vec3(4, 1, 2.5)),
+                position: new CANNON.Vec3(-30, 1, 0)
+            });
+            tankBody.angularFactor = new CANNON.Vec3(0, 1, 0);
+            tankBody.angularDamping = 0.99;
+            world.addBody(tankBody);
+            console.log('Tank physics created');
+            return { mesh: tankGroup, body: tankBody, turret: null, health: 100 };
+        }
+
+        function createDrone(scene, world, tank) {
+            const droneGroup = new THREE.Group();
+
+            const loader = new GLTFLoader();
+            loader.load(
+                './models/w-drone/scene.gltf',
+                (gltf) => {
+                    const model = gltf.scene;
+                    console.log('Drone model children count:', model.children.length);
+                    model.scale.set(1.1, 1.1, 1.1);
+                    model.traverse((child) => {
+                        console.log('Mesh:', child.name, 'Position:', child.position, 'Scale:', child.scale);
+                        if (child.isMesh) {
+                            child.castShadow = true;
+                            child.receiveShadow = true;
+                        }
+                    });
+                    droneGroup.add(model);
+                    if (gltf.animations && gltf.animations.length > 0) {
+                        drone.mixer = new THREE.AnimationMixer(model);
+                        const action = drone.mixer.clipAction(gltf.animations[0]);
+                        action.play();
+                        console.log('Drone animations loaded:', gltf.animations.length);
+                    } else {
+                        console.log('No animations in drone GLTF');
+                    }
+                    console.log('Drone GLTF loaded!');
+                },
+                undefined,
+                (error) => {
+                    console.error('Drone GLTF load error:', error);
+                }
+            );
+
+            const fireGeometry = new THREE.BufferGeometry();
+            const vertices = [];
+            for (let i = 0; i < 20; i++) {
+                vertices.push((Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5);
+            }
+            fireGeometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+            const fireMaterial = new THREE.PointsMaterial({
+                size: 0.05,
+                color: 0xff8800
+            });
+            const fireParticles = new THREE.Points(fireGeometry, fireMaterial);
+            fireParticles.position.set(0, -1, 0);
+            fireParticles.visible = false;
+            droneGroup.add(fireParticles);
+            console.log('Fire particles created');
+
+            droneGroup.position.set(0, 20, 50);
+            scene.add(droneGroup);
+
+            const droneBody = new CANNON.Body({
+                mass: 1,
+                shape: new CANNON.Sphere(1),
+                position: new CANNON.Vec3(0, 20, 50)
+            });
+            droneBody.angularDamping = 0.95;
+            droneBody.angularFactor = new CANNON.Vec3(0, 1, 0);
+            droneBody.velocity.set(0, 0, 0);
+            world.addBody(droneBody);
+            console.log('Drone physics created');
+            return { mesh: droneGroup, body: droneBody, target: tank, isInteractive: false, isOrbital: false, fireParticles, health: 100 };
+        }
+
+        function createTankRounds(scene, world, drone, tank) {
+            const rounds = [];
+            const roundGeometry = new THREE.SphereGeometry(0.2, 8, 8);
+            const roundMaterial = new THREE.MeshStandardMaterial({ color: 0xff0000 });
+
+            function addRound() {
+                if (!tank.turret) {
+                    console.log('Warning: Tank turret not ready, skipping tank round spawn');
+                    return;
+                }
+                const roundGroup = new THREE.Group();
+                const mesh = new THREE.Mesh(roundGeometry, roundMaterial);
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+                roundGroup.add(mesh);
+
+                const trailMaterial = new THREE.MeshBasicMaterial({ color: 0xff8800, transparent: true, opacity: 0.5 });
+                const trailGeometry = new THREE.BoxGeometry(0.1, 0.1, 1);
+                const trail = new THREE.Mesh(trailGeometry, trailMaterial);
+                trail.position.z = -0.5;
+                roundGroup.add(trail);
+
+                const turretWorldPos = tank.turret.getWorldPosition(new THREE.Vector3());
+                const pos = new CANNON.Vec3(turretWorldPos.x, turretWorldPos.y, turretWorldPos.z);
+                roundGroup.position.copy(pos);
+                scene.add(roundGroup);
+                const body = new CANNON.Body({
+                    mass: 0.1,
+                    shape: new CANNON.Sphere(0.2),
+                    position: pos
+                });
+                world.addBody(body);
+                rounds.push({ mesh: roundGroup, body });
+                console.log('Tank round spawned at:', pos);
+            }
+
+            return { rounds, addRound };
+        }
+
+        function createDroneRounds(scene, world, drone, tank, flashParticles) {
+            const rounds = [];
+            const roundGeometry = new THREE.SphereGeometry(0.2, 8, 8);
+            const roundMaterial = new THREE.MeshStandardMaterial({ color: 0x0000ff });
+
+            function addRound() {
+                const roundGroup = new THREE.Group();
+                const mesh = new THREE.Mesh(roundGeometry, roundMaterial);
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+                roundGroup.add(mesh);
+
+                const trailMaterial = new THREE.MeshBasicMaterial({ color: 0x00ffff, transparent: true, opacity: 0.5 });
+                const trailGeometry = new THREE.BoxGeometry(0.1, 0.1, 1);
+                const trail = new THREE.Mesh(trailGeometry, trailMaterial);
+                trail.position.z = -0.5;
+                roundGroup.add(trail);
+
+                const dronePos = drone.body.position.clone();
+                roundGroup.position.copy(dronePos);
+                scene.add(roundGroup);
+                const body = new CANNON.Body({
+                    mass: 0.1,
+                    shape: new CANNON.Sphere(0.2),
+                    position: dronePos
+                });
+                world.addBody(body);
+                rounds.push({ mesh: roundGroup, body });
+                console.log('Drone round spawned at:', dronePos);
+            }
+
+            function updateRounds() {
+                for (let i = rounds.length - 1; i >= 0; i--) {
+                    const round = rounds[i];
+                    const dist = round.body.position.distanceTo(tank.body.position);
+                    console.log('Drone round', i, 'distance to tank:', dist);
+                    if (dist < 2 || round.body.position.length() > 200) {
+                        if (dist < 2 && tank.body) {
+                            tank.health = Math.max(0, tank.health - 10);
+                            console.log('Tank hit by drone! Health:', tank.health);
+                            const flashGeometry = new THREE.BufferGeometry();
+                            const flashVertices = [];
+                            for (let j = 0; j < 20; j++) {
+                                flashVertices.push((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2);
+                            }
+                            flashGeometry.setAttribute('position', new THREE.Float32BufferAttribute(flashVertices, 3));
+                            const flashMaterial = new THREE.PointsMaterial({ size: 0.1, color: 0x00ffff, transparent: true, blending: THREE.AdditiveBlending, opacity: 1 });
+                            const flash = new THREE.Points(flashGeometry, flashMaterial);
+                            flash.position.copy(tank.mesh.position);
+                            scene.add(flash);
+                            flashParticles.push({ particle: flash, life: 0.5 });
+                            if (tank.health <= 0) {
+                                tank.body.position.set(-30, 1, 0);
+                                tank.body.velocity.set(0, 0, 0);
+                                tank.body.quaternion.set(0, 0, 0, 1);
+                                tank.health = 100;
+                                tank.mesh.position.copy(tank.body.position);
+                                tank.mesh.quaternion.copy(tank.body.quaternion);
+                                console.log('Tank destroyed by drone round! Reset.');
+                            }
+                        }
+                        scene.remove(round.mesh);
+                        world.removeBody(round.body);
+                        rounds.splice(i, 1);
+                    } else {
+                        const toTarget = tank.body.position.vsub(round.body.position).unit();
+                        round.body.velocity.copy(toTarget.scale(50));
+                        round.mesh.position.copy(round.body.position);
+                    }
+                }
+            }
+
+            return { rounds, addRound, updateRounds };
+        }
+
+        function setupInterdictorPhysics(world, drone, tank, scene, flashParticles) {
+            try {
+                const droneMaterial = new CANNON.Material('drone');
+                const tankMaterial = new CANNON.Material('tank');
+                const contactMaterial = new CANNON.ContactMaterial(droneMaterial, tankMaterial, {
+                    friction: 0.1,
+                    restitution: 0.7
+                });
+                world.addContactMaterial(contactMaterial);
+                drone.body.material = droneMaterial;
+                tank.body.material = tankMaterial;
+
+                drone.body.addEventListener('collide', (event) => {
+                    if (event.body === tank.body) {
+                        console.log('Drone collided with tank!');
+                        const destroyChance = monteCarloTankDestruction(drone, tank);
+                        if (Math.random() < destroyChance) {
+                            tank.health = 0;
+                            console.log('Tank destroyed by drone collision!');
+                            const explosionGeometry = new THREE.BufferGeometry();
+                            const explosionVertices = [];
+                            for (let j = 0; j < 20; j++) {
+                                explosionVertices.push((Math.random() - 0.5) * 5, (Math.random() - 0.5) * 5, (Math.random() - 0.5) * 5);
+                            }
+                            explosionGeometry.setAttribute('position', new THREE.Float32BufferAttribute(explosionVertices, 3));
+                            const explosionMaterial = new THREE.PointsMaterial({ size: 0.2, color: 0xff0000, transparent: true, blending: THREE.AdditiveBlending, opacity: 1 });
+                            const explosion = new THREE.Points(explosionGeometry, explosionMaterial);
+                            explosion.position.copy(tank.mesh.position);
+                            scene.add(explosion);
+                            flashParticles.push({ particle: explosion, life: 1.0 });
+                            tank.body.position.set(-30, 1, 0);
+                            tank.body.velocity.set(0, 0, 0);
+                            tank.body.quaternion.set(0, 0, 0, 1);
+                            tank.health = 100;
+                            tank.mesh.position.copy(tank.body.position);
+                            tank.mesh.quaternion.copy(tank.body.quaternion);
+                        }
+                        const turretWorldPos = tank.turret ? tank.turret.getWorldPosition(new THREE.Vector3()) : tank.mesh.position.clone();
+                        const distance = 1500 + Math.random() * 500;
+                        const theta = Math.random() * 2 * Math.PI;
+                        const phi = Math.acos(2 * Math.random() - 1);
+                        const x = distance * Math.sin(phi) * Math.cos(theta);
+                        const z = distance * Math.sin(phi) * Math.sin(theta);
+                        const y = 20 + Math.random() * 30;
+                        drone.body.position.set(turretWorldPos.x + x, y, turretWorldPos.z + z);
+                        drone.body.velocity.set(0, 0, 0);
+                        drone.health = 100;
+                        console.log('Drone reset after collision, health:', drone.health);
+                    }
+                });
+            } catch (error) {
+                console.error('Physics setup error:', error);
+            }
+        }
+
+        function createHealthMeter() {
+            try {
+                const canvas = document.getElementById('healthBar');
+                canvas.width = 200;
+                canvas.height = 40;
+                const ctx = canvas.getContext('2d');
+                console.log('Health meter created');
+                return ctx;
+            } catch (error) {
+                console.error('Health meter error:', error);
+                return null;
+            }
+        }
+
+        function updateHealthMeter(ctx, droneHealth, tankHealth) {
+            try {
+                if (!ctx) return;
+                ctx.clearRect(0, 0, 200, 40);
+                ctx.fillStyle = `hsl(${droneHealth * 1.2}, 100%, 50%)`;
+                ctx.fillRect(0, 0, droneHealth * 2, 20);
+                ctx.strokeStyle = '#000';
+                ctx.strokeRect(0, 0, 200, 20);
+                ctx.fillStyle = '#fff';
+                ctx.font = '14px Arial';
+                ctx.fillText(`Drone Health: ${droneHealth}`, 5, 15);
+                ctx.fillStyle = `hsl(${tankHealth * 1.2}, 100%, 50%)`;
+                ctx.fillRect(0, 20, tankHealth * 2, 20);
+                ctx.strokeRect(0, 20, 200, 20);
+                ctx.fillStyle = '#fff';
+                ctx.fillText(`Tank Health: ${tankHealth}`, 5, 35);
+            } catch (error) {
+                console.error('Health meter update error:', error);
+            }
+        }
+
+        function animateDrone(drone, tank, world) {
+            try {
+                console.log('animateDrone called, drone.body:', !!drone.body, 'tank.body:', !!tank.body);
+                const time = performance.now() / 1000;
+                if (drone.isOrbital) {
+                    drone.body.position.set(
+                        30 * Math.cos(time * 0.5),
+                        20 + 5 * Math.sin(time),
+                        30 * Math.sin(time * 0.5)
+                    );
+                    drone.body.velocity.set(0, 0, 0);
+                    const yaw = Math.atan2(drone.body.position.z, drone.body.position.x) * 180 / Math.PI;
+                    const pitch = 20 * Math.cos(time);
+                    drone.body.quaternion.setFromEuler(new THREE.Euler(0, yaw * Math.PI / 180, pitch * Math.PI / 180));
+                    drone.fireParticles.visible = true;
+                } else if (drone.isInteractive) {
+                    const g = 9.82;
+                    const hoverForce = new CANNON.Vec3(0, drone.body.mass * g, 0);
+                    drone.body.applyForce(hoverForce, drone.body.position);
+
+                    const direction = new CANNON.Vec3(
+                        tank.body.position.x - drone.body.position.x,
+                        0,
+                        tank.body.position.z - drone.body.position.z
+                    );
+                    const distance = direction.length();
+                    console.log('Drone distance to tank:', distance);
+                    if (distance > 0.05) {
+                        direction.normalize();
+                        const maxSpeed = 100;
+                        const desiredVel = direction.scale(maxSpeed);
+                        const currentVel = new CANNON.Vec3(drone.body.velocity.x, 0, drone.body.velocity.z);
+                        const velError = desiredVel.vsub(currentVel);
+                        const k = 2;
+                        const pursuitForce = velError.scale(k * drone.body.mass);
+                        drone.body.applyForce(pursuitForce, drone.body.position);
+                    } else {
+                        drone.body.velocity.set(0, drone.body.velocity.y, 0);
+                    }
+
+                    drone.fireParticles.visible = true;
+                    const positions = drone.fireParticles.geometry.attributes.position.array;
+                    for (let i = 0; i < positions.length; i += 3) {
+                        positions[i + 1] -= 0.02;
+                        if (positions[i + 1] < -1) positions[i + 1] = 0;
+                    }
+                    drone.fireParticles.geometry.attributes.position.needsUpdate = true;
+                } else {
+                    drone.body.velocity.set(0, 0, 0);
+                    drone.fireParticles.visible = false;
+                }
+
+                drone.mesh.position.copy(drone.body.position);
+                drone.mesh.quaternion.copy(drone.body.quaternion);
+            } catch (error) {
+                console.error('Drone animation error:', error);
+            }
+        }
+
+        function monteCarloHitProbability(drone, tank, numSamples = 20) {
+            try {
+                if (!tank.turret || !drone.body) {
+                    console.log('Monte Carlo skipped: tank.turret or drone.body not ready');
+                    return 0;
+                }
+                let hits = 0;
+                const turretWorldPos = tank.turret.getWorldPosition(new THREE.Vector3());
+                const toTarget = new CANNON.Vec3(drone.body.position.x - turretWorldPos.x, drone.body.position.y - turretWorldPos.y, drone.body.position.z - turretWorldPos.z).normalize();
+                const az = Math.atan2(toTarget.z, toTarget.x);
+                const el = Math.asin(toTarget.y);
+                const randNormal = () => (Math.random() + Math.random() + Math.random() + Math.random() - 2) / 2;
+
+                for (let i = 0; i < numSamples; i++) {
+                    const testAz = az + randNormal() * (1 * Math.PI / 180);
+                    const testEl = el + randNormal() * (1 * Math.PI / 180);
+                    const dir = new CANNON.Vec3(
+                        Math.cos(testEl) * Math.cos(testAz),
+                        Math.sin(testEl),
+                        Math.cos(testEl) * Math.sin(testAz)
+                    );
+                    let closest = Infinity;
+                    for (let t = 0; t < 200; t += 1) {
+                        const pos = dir.scale(t).vadd(new CANNON.Vec3(turretWorldPos.x, turretWorldPos.y, turretWorldPos.z));
+                        const dist = pos.distanceTo(drone.body.position);
+                        closest = Math.min(closest, dist);
+                    }
+                    if (closest < 2) hits++;
+                }
+                return hits / numSamples;
+            } catch (error) {
+                console.error('Monte Carlo hit probability error:', error);
+                return 0;
+            }
+        }
+
+        function monteCarloTankDestruction(drone, tank, numSamples = 20) {
+            try {
+                if (!drone.body || !tank.body) {
+                    console.log('Monte Carlo tank destruction skipped: drone or tank not ready');
+                    return 0;
+                }
+                let hits = 0;
+                const baseChance = 0.2;
+                const healthFactor = drone.health / 100;
+                for (let i = 0; i < numSamples; i++) {
+                    if (Math.random() < baseChance * healthFactor) {
+                        hits++;
+                    }
+                }
+                const probability = hits / numSamples;
+                console.log('Tank destruction probability:', probability);
+                return probability;
+            } catch (error) {
+                console.error('Monte Carlo tank destruction error:', error);
+                return 0;
+            }
+        }
+
+        // Main setup
+        const scene = createScene();
+        const camera = createCamera();
+        const renderer = createRenderer();
+        const controls = createOrbitControls(camera, renderer);
+
+        const world = new CANNON.World();
+        world.gravity.set(0, -9.82, 0);
+        world.broadphase = new CANNON.SAPBroadphase(world);
+        world.defaultContactMaterial.friction = 0.1;
+
+        const directionalLight = createLights(scene);
+        createSkybox(scene);
+        createTerrain(scene, world);
+        createBuildings(scene, world);
+
+        const tank = createTank(scene, world);
+        const drone = createDrone(scene, world, tank);
+        let flashParticles = [];
+        const tankRoundsManager = createTankRounds(scene, world, drone, tank);
+        const droneRoundsManager = createDroneRounds(scene, world, drone, tank, flashParticles);
+        setupInterdictorPhysics(world, drone, tank, scene, flashParticles);
+
+        let timeOfDay = 12;
+        const healthCtx = createHealthMeter();
+
+        window.addEventListener('keydown', (event) => {
+            try {
+                if (event.key === ' ') {
+                    drone.isInteractive = true;
+                    drone.isOrbital = false;
+                    console.log('Drone activated!');
+                }
+                if (event.key === 'o') {
+                    drone.isOrbital = true;
+                    drone.isInteractive = false;
+                    console.log('Drone orbital mode activated!');
+                }
+                if (event.key === 'r') {
+                    if (tank.turret) {
+                        const turretWorldPos = tank.turret.getWorldPosition(new THREE.Vector3());
+                        const distance = 1500 + Math.random() * 500;
+                        const theta = Math.random() * 2 * Math.PI;
+                        const phi = Math.acos(2 * Math.random() - 1);
+                        const x = distance * Math.sin(phi) * Math.cos(theta);
+                        const z = distance * Math.sin(phi) * Math.sin(theta);
+                        const y = 20 + Math.random() * 30;
+                        drone.body.position.set(
+                            turretWorldPos.x + x,
+                            y,
+                            turretWorldPos.z + z
+                        );
+                        const resetDist = drone.body.position.distanceTo(new CANNON.Vec3(turretWorldPos.x, turretWorldPos.y, turretWorldPos.z));
+                        console.log('Drone reset to:', drone.body.position, 'Distance from turret:', resetDist);
+                    } else {
+                        console.log('Warning: Tank turret not ready, using default reset');
+                        drone.body.position.set(0, 20, 50);
+                    }
+                    drone.body.velocity.set(0, 0, 0);
+                    drone.body.quaternion.set(0, 0, 0, 1);
+                    drone.isInteractive = false;
+                    drone.isOrbital = false;
+                    drone.health = 100;
+                    drone.mesh.position.copy(drone.body.position);
+                    drone.mesh.quaternion.copy(drone.body.quaternion);
+                    console.log('Drone reset! Health:', drone.health);
+                }
+                if (event.key === 'f') {
+                    if (drone.isInteractive) {
+                        droneRoundsManager.addRound();
+                        console.log('Drone fired round!');
+                    }
+                }
+                if (event.key === 'Escape') {
+                    location.reload();
+                    console.log('Sim restarted!');
+                }
+                if (event.key === '[') {
+                    timeOfDay = (timeOfDay - 1 + 24) % 24;
+                    console.log('Time of day:', timeOfDay);
+                }
+                if (event.key === ']') {
+                    timeOfDay = (timeOfDay + 1) % 24;
+                    console.log('Time of day:', timeOfDay);
+                }
+            } catch (error) {
+                console.error('Keydown error:', error);
+            }
+        });
+
+        const clock = new THREE.Clock();
+        function animate() {
+            try {
+                requestAnimationFrame(animate);
+                const delta = clock.getDelta();
+                world.step(1 / 60, delta, 3);
+                console.log('Rendering frame');
+
+                if (!tank.body || !drone.body) {
+                    console.log('Tank or drone not ready, skipping frame');
+                    return;
+                }
+
+                const gl = renderer.getContext();
+                if (!gl || gl.isContextLost()) {
+                    console.error('WebGL context lost');
+                    return;
+                }
+
+                const time = performance.now() / 1000;
+                const radius = 20;
+                const tankX = radius * Math.sin(time * 0.2);
+                const tankZ = (radius / 2) * Math.sin(2 * time * 0.2);
+                tank.body.position.set(tankX, tank.body.position.y, tankZ);
+                tank.body.velocity.set(0, 0, 0);
+
+                tank.mesh.position.copy(tank.body.position);
+                tank.mesh.quaternion.copy(tank.body.quaternion);
+
+                animateDrone(drone, tank, world);
+
+                const sunAngle = Math.PI * (timeOfDay / 12 - 1);
+                directionalLight.position.set(50 * Math.cos(sunAngle), 100 * Math.sin(sunAngle), 50);
+                const isDay = timeOfDay > 6 && timeOfDay < 18;
+                directionalLight.color.setHSL(isDay ? 0.1 : 0.7, isDay ? 0.5 : 0.2, isDay ? 1 : 0.3);
+                scene.background = new THREE.Color().lerpColors(new THREE.Color(0x87CEEB), new THREE.Color(0x000022), (timeOfDay < 6 || timeOfDay > 18) ? 1 : 0);
+
+                for (let i = tankRoundsManager.rounds.length - 1; i >= 0; i--) {
+                    const round = tankRoundsManager.rounds[i];
+                    const dist = round.body.position.distanceTo(drone.body.position);
+                    console.log('Tank round', i, 'distance to drone:', dist);
+                    if (dist < 2 || round.body.position.length() > 200) {
+                        if (dist < 2 && drone.body) {
+                            drone.health = Math.max(0, drone.health - 10);
+                            console.log('Drone hit! Health:', drone.health);
+                            const jolt = new CANNON.Vec3((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10);
+                            drone.body.velocity = new CANNON.Vec3().copy(drone.body.velocity).vadd(jolt);
+                            console.log('Jolt applied:', jolt);
+                            const flashGeometry = new THREE.BufferGeometry();
+                            const flashVertices = [];
+                            for (let j = 0; j < 20; j++) {
+                                flashVertices.push((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2);
+                            }
+                            flashGeometry.setAttribute('position', new THREE.Float32BufferAttribute(flashVertices, 3));
+                            const flashMaterial = new THREE.PointsMaterial({ size: 0.1, color: 0xffff00, transparent: true, blending: THREE.AdditiveBlending, opacity: 1 });
+                            const flash = new THREE.Points(flashGeometry, flashMaterial);
+                            flash.position.copy(drone.mesh.position);
+                            scene.add(flash);
+                            flashParticles.push({ particle: flash, life: 0.5 });
+                            if (drone.health <= 0) {
+                                drone.body.position.set(0, 20, 50);
+                                drone.body.velocity.set(0, 0, 0);
+                                drone.body.quaternion.set(0, 0, 0, 1);
+                                drone.isInteractive = false;
+                                drone.isOrbital = false;
+                                drone.health = 100;
+                                drone.mesh.position.copy(drone.body.position);
+                                drone.mesh.quaternion.copy(drone.body.quaternion);
+                                console.log('Drone destroyed! Reset with full health.');
+                            }
+                        }
+                        scene.remove(round.mesh);
+                        world.removeBody(round.body);
+                        tankRoundsManager.rounds.splice(i, 1);
+                    } else {
+                        const toTarget = drone.body.position.vsub(round.body.position).unit();
+                        round.body.velocity.copy(toTarget.scale(50));
+                        round.mesh.position.copy(round.body.position);
+                    }
+                }
+                if (tankRoundsManager.rounds.length < 10 && Math.random() > 0.99 && tank.turret) {
+                    tankRoundsManager.addRound();
+                }
+
+                droneRoundsManager.updateRounds();
+
+                for (let i = flashParticles.length - 1; i >= 0; i--) {
+                    flashParticles[i].life -= delta;
+                    flashParticles[i].particle.material.opacity = Math.max(0, flashParticles[i].life / 0.5);
+                    if (flashParticles[i].life <= 0) {
+                        scene.remove(flashParticles[i].particle);
+                        flashParticles.splice(i, 1);
+                    }
+                }
+
+                if (tank.turret) {
+                    const turretWorldPos = tank.turret.getWorldPosition(new THREE.Vector3());
+                    const toTarget = new THREE.Vector3(drone.body.position.x - turretWorldPos.x, drone.body.position.y - turretWorldPos.y, drone.body.position.z - turretWorldPos.z).normalize();
+                    const az = Math.atan2(toTarget.z, toTarget.x);
+                    const el = Math.asin(toTarget.y);
+                    tank.turret.rotation.z = -az;
+                    tank.turret.rotation.x = Math.PI / 2 - el;
+                }
+
+                if (Math.floor(time) % 5 === 0) {
+                    console.log('Hit probability:', monteCarloHitProbability(drone, tank));
+                }
+
+                if (drone.mixer) {
+                    drone.mixer.update(delta);
+                    drone.mixer.timeScale = (drone.isInteractive || drone.isOrbital) ? 1 : 0;
+                }
+
+                updateHealthMeter(healthCtx, drone.health, tank.health);
+
+                controls.update();
+                renderer.render(scene, camera);
+            } catch (error) {
+                console.error('Render error:', error);
+            }
+        }
+
+        animate();
+
+        window.addEventListener('resize', () => {
+            try {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+                healthCtx.canvas.width = 200;
+                updateHealthMeter(healthCtx, drone.health, tank.health);
+            } catch (error) {
+                console.error('Resize error:', error);
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Realistic Environment</title>
+    <style> body { margin: 0; } canvas { display: block; } </style>
+</head>
+<body>
+    <!-- Use jsdelivr.net for reliable MIME types -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.179.1/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.179.1/examples/jsm/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.179.1/examples/jsm/loaders/GLTFLoader.js"></script>
+    <script>
+        // Initialize scene, camera, renderer
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Enable shadows
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+        // OrbitControls
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        camera.position.set(0, 10, 20);
+
+        // Add a simple cube to test rendering
+        const cubeGeometry = new THREE.BoxGeometry(2, 2, 2);
+        const cubeMaterial = new THREE.MeshStandardMaterial({ color: 0x00ff00 });
+        const cube = new THREE.Mesh(cubeGeometry, cubeMaterial);
+        cube.castShadow = true;
+        cube.receiveShadow = true;
+        scene.add(cube);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+        scene.add(ambientLight);
+
+        const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
+        hemiLight.position.set(0, 20, 0);
+        scene.add(hemiLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+        dirLight.position.set(5, 10, 7.5);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 1024; // Reduced for performance
+        dirLight.shadow.mapSize.height = 1024;
+        dirLight.shadow.camera.near = 0.5;
+        dirLight.shadow.camera.far = 500;
+        scene.add(dirLight);
+
+        // Load textures with error handling
+        const loader = new THREE.TextureLoader();
+        const loadTexture = (url, fallbackColor) => {
+            return new Promise((resolve) => {
+                loader.load(
+                    url,
+                    (texture) => resolve(texture),
+                    undefined,
+                    (error) => {
+                        console.error(`Failed to load texture ${url}:`, error);
+                        resolve(new THREE.Texture()); // Fallback empty texture
+                    }
+                );
+            });
+        };
+
+        Promise.all([
+            loadTexture('https://threejs.org/examples/textures/terrain/grasslight-big.jpg'),
+            loadTexture('https://threejs.org/examples/textures/terrain/grasslight-big-nm.jpg'),
+            loadTexture('https://threejs.org/examples/textures/terrain/roughness.jpg')
+        ]).then(([groundTexture, groundNormal, groundRoughness]) => {
+            groundTexture.wrapS = groundTexture.wrapT = THREE.RepeatWrapping;
+            groundTexture.repeat.set(10, 10);
+            groundNormal.wrapS = groundNormal.wrapT = THREE.RepeatWrapping;
+            groundNormal.repeat.set(10, 10);
+            groundRoughness.wrapS = groundRoughness.wrapT = THREE.RepeatWrapping;
+            groundRoughness.repeat.set(10, 10);
+
+            // Ground geometry and material
+            const groundGeometry = new THREE.PlaneGeometry(100, 100, 32, 32); // Reduced subdivisions
+            const groundMaterial = new THREE.MeshStandardMaterial({
+                map: groundTexture,
+                normalMap: groundNormal,
+                roughnessMap: groundRoughness,
+                roughness: 1,
+                metalness: 0
+            });
+
+            // Displace vertices for terrain
+            for (let i = 0; i < groundGeometry.attributes.position.count; i++) {
+                const x = groundGeometry.attributes.position.getX(i);
+                const z = groundGeometry.attributes.position.getZ(i);
+                groundGeometry.attributes.position.setY(i, Math.sin(x * 0.1) * 2 + Math.cos(z * 0.1) * 2);
+            }
+            groundGeometry.computeVertexNormals();
+
+            const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+        });
+
+        // Skybox with error handling
+        const skyLoader = new THREE.CubeTextureLoader();
+        skyLoader.load(
+            [
+                'https://threejs.org/examples/textures/cube/skybox/px.jpg',
+                'https://threejs.org/examples/textures/cube/skybox/nx.jpg',
+                'https://threejs.org/examples/textures/cube/skybox/py.jpg',
+                'https://threejs.org/examples/textures/cube/skybox/ny.jpg',
+                'https://threejs.org/examples/textures/cube/skybox/pz.jpg',
+                'https://threejs.org/examples/textures/cube/skybox/nz.jpg'
+            ],
+            (skyTexture) => {
+                scene.background = skyTexture;
+                scene.environment = skyTexture;
+            },
+            undefined,
+            (error) => console.error('Failed to load skybox:', error)
+        );
+
+        // Fog
+        scene.fog = new THREE.FogExp2(0xcccccc, 0.002);
+
+        // Load GLTF model with error handling
+        const gltfLoader = new THREE.GLTFLoader();
+        gltfLoader.load(
+            'https://threejs.org/examples/models/gltf/trees/Tree.glb',
+            (gltf) => {
+                const tree = gltf.scene;
+                tree.position.set(10, 0, -5);
+                tree.castShadow = true;
+                tree.receiveShadow = true;
+                scene.add(tree);
+            },
+            undefined,
+            (error) => console.error('Error loading GLTF model:', error)
+        );
+
+        // Animation loop
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        // Handle window resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Drone Tracker Sim</title>
+    <style>
+        body { margin: 0; }
+        canvas { width: 100%; height: 100%; }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+    <script>
+        // Scene setup
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('canvas') });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+
+        // Physics world
+        const world = new CANNON.World();
+        world.gravity.set(0, -9.81, 0);
+
+        // Lighting
+        const light = new THREE.DirectionalLight(0xffffff, 0.8);
+        light.position.set(0, 50, 50);
+        scene.add(light);
+        scene.add(new THREE.AmbientLight(0x404040));
+
+        // Skybox
+        const skyboxGeo = new THREE.BoxGeometry(500, 500, 500);
+        const skyboxMat = [
+            new THREE.MeshBasicMaterial({ color: 0x87ceeb, side: THREE.BackSide }), // Right
+            new THREE.MeshBasicMaterial({ color: 0x87ceeb, side: THREE.BackSide }), // Left
+            new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.BackSide }), // Top
+            new THREE.MeshBasicMaterial({ color: 0x228b22, side: THREE.BackSide }), // Bottom
+            new THREE.MeshBasicMaterial({ color: 0x87ceeb, side: THREE.BackSide }), // Front
+            new THREE.MeshBasicMaterial({ color: 0x87ceeb, side: THREE.BackSide })  // Back
+        ];
+        const skybox = new THREE.Mesh(skyboxGeo, skyboxMat);
+        scene.add(skybox);
+
+        // Terrain
+        const terrainGeo = new THREE.PlaneGeometry(100, 100);
+        const terrainMat = new THREE.MeshStandardMaterial({ color: 0x888888 });
+        const terrain = new THREE.Mesh(terrainGeo, terrainMat);
+        terrain.rotation.x = -Math.PI / 2;
+        scene.add(terrain);
+
+        // Physics ground
+        const groundBody = new CANNON.Body({ mass: 0 });
+        const groundShape = new CANNON.Box(new CANNON.Vec3(50, 0.1, 50)); // Finite plane
+        groundBody.addShape(groundShape);
+        groundBody.position.set(0, 0, 0);
+        world.addBody(groundBody);
+
+        // Tank
+        const tankGeo = new THREE.BoxGeometry(2, 1, 2);
+        const tankMat = new THREE.MeshStandardMaterial({ color: 0x555555 });
+        const tank = new THREE.Mesh(tankGeo, tankMat);
+        tank.position.set(0, 0.5, 0);
+        scene.add(tank);
+
+        const tankBody = new CANNON.Body({ mass: 1000 });
+        const tankShape = new CANNON.Box(new CANNON.Vec3(1, 0.5, 1));
+        tankBody.addShape(tankShape);
+        tankBody.position.set(0, 0.5, 0);
+        world.addBody(tankBody);
+        tank.userData.physicsBody = tankBody;
+
+        // Quadcopter
+        const quadGeo = new THREE.BoxGeometry(1, 0.5, 1);
+        const quadMat = new THREE.MeshStandardMaterial({ color: 0x00ff00 });
+        const quadcopter = new THREE.Mesh(quadGeo, quadMat);
+        quadcopter.position.set(0, 10, 0);
+        scene.add(quadcopter);
+
+        const quadBody = new CANNON.Body({ mass: 10 });
+        const quadShape = new CANNON.Box(new CANNON.Vec3(0.5, 0.25, 0.5));
+        quadBody.addShape(quadShape);
+        quadBody.position.set(0, 10, 0);
+        world.addBody(quadBody);
+        quadcopter.userData.physicsBody = quadBody;
+
+        // Camera controls
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        camera.position.set(0, 20, 30);
+        controls.update();
+
+        // Interaction (click to move camera near tank)
+        document.addEventListener('click', (event) => {
+            const mouse = new THREE.Vector2(
+                (event.clientX / window.innerWidth) * 2 - 1,
+                -(event.clientY / window.innerHeight) * 2 + 1
+            );
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects([tank, quadcopter]);
+            if (intersects.length > 0) {
+                camera.position.copy(intersects[0].object.position).add(new THREE.Vector3(0, 2, 5));
+            }
+        });
+
+        // Animation loop
+        function animate() {
+            requestAnimationFrame(animate);
+            world.step(1 / 60);
+
+            // Quadcopter movement
+            const direction = tankBody.position.vsub(quadBody.position).unit();
+            direction.y = 0;
+            quadBody.applyForce(direction.scale(50), quadBody.position); // Move to tank
+            quadBody.applyForce(new CANNON.Vec3(0, 100 * (10 - quadBody.position.y), 0), quadBody.position); // Hover
+
+            // Sync physics and visuals
+            tank.position.copy(tankBody.position);
+            tank.quaternion.copy(tankBody.quaternion);
+            quadcopter.position.copy(quadBody.position);
+            quadcopter.quaternion.copy(quadBody.quaternion);
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+    </script>
+</body>
+</html>
